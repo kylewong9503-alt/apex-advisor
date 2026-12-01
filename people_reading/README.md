@@ -14,4 +14,4 @@ python -m people_reading.server --db my.db --init          # 先建库（一次�
 工具：`list_people`、`add_person`、`record`（只生成草稿）、`pending_drafts`、`confirm_drafts`、`reject_drafts`、`person_profile`、`search_records`。
 分工：客户端 AI 负责把你的话拆成观察；程序核对“原话片段必须逐字在原话里”，不在的丢弃，草稿确认后才写入。
 真实姓名与原话会进入你接入的那个 AI——这是你选的接入方式；网页版的外部模型开关规则不适用于这个入口。
-不要同时开着网页版和这个服务写同一个库。
+同一个库同一时间只允许一个写者（网页版或一个 MCP 服务），用文件锁保证，第二个会拒绝启动。

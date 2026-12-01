@@ -1120,6 +1120,11 @@ if __name__ == "__main__":  # python -m people_reading.server --db my.db [--host
         raise SystemExit("已创建 " + a.db)
     if not os.path.exists(a.db):  # 否则第一个打开页面的人就能给新库设口令
         raise SystemExit("库不存在。先运行：python -m people_reading.server --db %s --init" % a.db)
+    from .agent_api import acquire_db_lock
+    try:
+        _wl = acquire_db_lock(a.db)  # 单写者：不能与 MCP 服务或另一份网页版同时写同一个库
+    except RuntimeError as e:
+        raise SystemExit(str(e))
     mdl = make_model()  # PR_PROVIDER=local（默认）| deepseek；deepseek 还需 PR_ALLOW_EXTERNAL=1 与 DEEPSEEK_API_KEY
     cs = codespaces_host(dict(os.environ), a.port)
     if cs:

@@ -3,7 +3,7 @@
 用法（口令走环境变量，不进命令行历史）：
     KAGAMI_PASSPHRASE=... python -m people_reading.mcp_server --db my.db
 库要先用  python -m people_reading.server --db my.db --init  建好。
-注意：不要同时开着网页版（server.py）和这个服务写同一个库——两边各有一份内存里的世界，后写的会覆盖先写的。
+注意：同一个库同一时间只允许一个写者（网页版或一个 MCP 服务）：用文件锁保证，第二个会拒绝启动。
 需要额外安装：pip install mcp
 """
 from __future__ import annotations
@@ -22,7 +22,10 @@ INSTRUCTIONS = """这是用户的“识人系统”。用户会用自然语言�
 
 
 def build(k: Kagami):
-    from mcp.server.mcpserver import MCPServer
+    try:
+        from mcp.server.mcpserver import MCPServer  # mcp 2.x
+    except ImportError:
+        from mcp.server.fastmcp import FastMCP as MCPServer  # mcp 1.x
     srv = MCPServer("kagami", instructions=INSTRUCTIONS)
 
     @srv.tool()
@@ -36,11 +39,12 @@ def build(k: Kagami):
         return k.add_person(name)
 
     @srv.tool()
-    def record(text: str, observations: list[dict], about: str = "", scenes: list[str] | None = None) -> dict:
+    def record(text: str, observations: list[dict], about: str = "", scenes: list[str] | None = None, hours_since_event: float = 0) -> dict:
         """记一件事（只生成草稿）。text=用户原话（逐字）；observations=每条含 subject（人物名）、source_quote（text 里逐字的一段），
         可选 kind（behavior/quote/hearsay）、reporter（默认“我”）、is_interpretation（用户自己的看法设 true）。
-        about=这句话主要说的是谁（人物名）；scenes=场合标签，如 ["开会","一对一"]。"""
-        return k.record(text, observations, about, scenes)
+        about=这句话主要说的是谁（人物名）；scenes=场合标签，如 ["开会","一对一"]。
+        hours_since_event=事情发生距现在多少小时：用户说的是过去的事（“三天前”）就填 72，程序据此标为事后回忆、不进规则比较。"""
+        return k.record(text, observations, about, scenes, hours_since_event)
 
     @srv.tool()
     def pending_drafts() -> list:

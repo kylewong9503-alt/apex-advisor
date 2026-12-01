@@ -52,6 +52,7 @@ def test_state_survives_reopen_and_profile_shows_timeline(k):
     k.add_person("老王")
     d = k.record(TEXT, [{"subject": "老王", "source_quote": "老王 连问了三次预算"}])["drafts"][0]["id"]
     k.confirm([d])
+    k.close()
     k2 = Kagami(p, PW)
     assert k2.people()[0]["name"] == "老王" and k2.search("预算")
     assert "连问了三次预算" in str(k2.profile("老王")["timeline"])
@@ -86,3 +87,30 @@ def test_mcp_server_lists_tools_over_stdio(tmp_path):
     names, res = asyncio.run(go())
     assert {"record", "confirm_drafts", "person_profile", "list_people", "search_records"} <= names
     assert "连问了三次预算" in str(res)
+
+
+def test_preview_shows_what_will_be_stored_not_the_clients_paraphrase(k):
+    k, _ = k
+    k.add_person("甲")
+    r = k.record("甲在会上问预算", [{"subject": "甲", "source_quote": "甲在会上问预算", "content": "甲当众批准预算"}])
+    d = r["drafts"][0]
+    assert d["will_store"] == "甲在会上问预算" and d["summary"] == "甲当众批准预算" and d["subject"] == "甲" and d["subject_resolved"]
+    k.confirm([d["id"]])
+    assert next(iter(k.w.observations.values())).content == d["will_store"]  # 预览与落库一致
+
+
+def test_only_one_writer_per_database(k):
+    k, p = k
+    with pytest.raises(RuntimeError):
+        Kagami(p, PW)  # 第二个写者拒绝启动，不会覆盖已确认的记录
+    k.close()
+    Kagami(p, PW)  # 释放后可以再开
+
+
+def test_old_events_are_marked_as_recalled(k):
+    k, _ = k
+    k.add_person("甲")
+    d = k.record("三天前，甲在会上问预算", [{"subject": "甲", "source_quote": "甲在会上问预算"}], hours_since_event=72)["drafts"][0]
+    assert d["source_mode"] == "recalled"
+    k.confirm([d["id"]])
+    assert next(iter(k.w.observations.values())).source_mode == "recalled"

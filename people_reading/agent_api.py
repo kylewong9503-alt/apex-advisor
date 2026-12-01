@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Optional
 
 from .intake import Intake
@@ -17,10 +18,25 @@ from .world import SELF, Person
 KINDS = ("behavior", "quote", "hearsay")
 
 
+def acquire_db_lock(path: str):
+    """单写者：同一个库同一时间只允许一个进程写（MCP 服务、网页版都先拿这把锁）。内存里各有一份世界，两个写者会互相覆盖。
+    返回要一直持有的文件对象；拿不到就报错。进程退出锁自动释放。"""
+    import fcntl
+    f = open(path + ".writer", "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        raise RuntimeError("这个库已经被另一个进程占用（网页版或另一个 MCP 客户端）。同一时间只能有一个在写。")
+    os.chmod(path + ".writer", 0o600)
+    return f
+
+
 class Kagami:
     CID = "mcp"
 
     def __init__(self, path: str, passphrase: str) -> None:
+        self._wl = acquire_db_lock(path)
         self.lock = AppLock(path, idle_seconds=10 ** 9)  # 本地进程，由客户端的生命周期决定何时结束
         self.lock.unlock(passphrase)
         self.store = self.lock.store
@@ -29,6 +45,9 @@ class Kagami:
         self.intake.adopt_world()
         if self.CID not in [c for c, _, _ in self.store.conversations()]:
             self.store.new_conversation(self.CID, "AI 客户端")
+
+    def close(self) -> None:
+        self._wl.close()  # 释放单写者锁
 
     # —— 查询 ——
     def _people(self) -> list:
@@ -79,7 +98,7 @@ class Kagami:
         return out[:50]
 
     # —— 记录：先成草稿，确认才写入 ——
-    def record(self, text: str, observations: list, about: str = "", scenes: Optional[list] = None) -> dict:
+    def record(self, text: str, observations: list, about: str = "", scenes: Optional[list] = None, hours_since_event: float = 0) -> dict:
         """text：用户的原话（逐字）。observations：每条 {subject, source_quote, kind?, reporter?, content?, is_interpretation?}。"""
         text = text.strip()
         if not text:
@@ -98,7 +117,7 @@ class Kagami:
         about_id = self._find(about).id if about else None
         from . import scenes as SC
         sc = tuple(SC.add_custom(self.store, s) if s not in SC.all_scenes(self.store) else s for s in (scenes or []))
-        r = self.intake.handle(self.CID, text, about=about_id, scenes=sc)
+        r = self.intake.handle(self.CID, text, hours_since_event=max(0.0, float(hours_since_event)), about=about_id, scenes=sc)
         self.store.sync_world(self.w)
         if r.fallback:
             raise ValueError("没能解析：" + (self.intake.last_error or "输出格式不对"))
@@ -107,11 +126,19 @@ class Kagami:
                 "note": "原话片段在原话里找不到的会被丢掉；以上草稿需要用户确认后才会写入。"}
 
     def pending(self) -> list:
+        """确认前给用户看的预览：`will_store` 是确认后真正落库的原话片段（程序按偏移从原话里取）；
+        `summary` 是 AI 的概括，只作参考，不会被当成证据；`subject` 是程序解析出的人物。"""
         out = []
+        w = self.w
         for d in self.store.drafts(status="pending", conversation_id=self.CID):
             p = d["proposed"]
-            out.append({"id": d["id"], "kind": p.get("kind") or p.get("target_table"), "subject": p.get("subject_name"),
-                        "content": p.get("content"), "scenes": p.get("scenes", [])})
+            will = " … ".join(self.store.quote(sp) for sp in d["source_spans"]) if d.get("source_spans") else ""
+            sid = p.get("subject_id")
+            out.append({"id": d["id"], "kind": p.get("kind") or p.get("target_table"),
+                        "will_store": will or p.get("content"), "summary": p.get("content") if will and p.get("content") != will else "",
+                        "subject": w.persons[sid].display_name if sid in w.persons else (p.get("subject_name") or ""),
+                        "subject_resolved": bool(sid in w.persons), "scenes": p.get("scenes", []),
+                        "source_mode": p.get("source_mode", "")})
         return out
 
     def confirm(self, ids: list) -> dict:
