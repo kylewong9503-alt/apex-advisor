@@ -187,3 +187,14 @@ def test_replay_flags_a_rejected_draft_that_comes_back(tmp_path):
     rep = K.replay(st, ScriptedModel([extraction(drafts=[D_BEH])]), lbls)
     assert [x["action"] for x in rep] == ["rejected_again"]
     assert K.metrics(rep)["hallucination_rate"] and K.metrics(rep)["hallucination_rate"] > 0
+
+
+def test_replay_duplicate_draft_on_the_same_quote_counts_as_extra(tmp_path):
+    st, it = mk(tmp_path, [extraction(drafts=[D_BEH])])
+    it.confirm(it.handle("c1", TEXT).draft_ids[0])
+    lbls = K.labels(st)
+    dup = dict(D_BEH, kind="hearsay", subject="Y")  # 同一处原话，多生成了一条不同的
+    rep = K.replay(st, ScriptedModel([extraction(drafts=[D_BEH, dup])]), lbls)
+    assert [x["action"] for x in rep].count("extra") == 1 and [x["action"] for x in rep].count("confirmed") == 1
+    old, new = K.metrics(lbls), K.metrics(rep)
+    assert (new["hallucination_rate"] or 0) > (old["hallucination_rate"] or 0) and K.enable_advice(old, new)["recommend"] is False

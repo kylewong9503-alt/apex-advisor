@@ -95,6 +95,7 @@ class App:
         self.sess_hours: Optional[float] = None
         self.sess_review: Optional[dict] = None
         self.notice = ""  # 下一次渲染时给你看一次的提示（比如模型没能解析）
+        self.fb: Optional[dict] = None  # 发言复述 / 需求澄清 的逐条反馈：{"items": [...], "i": 0, "mid": 原话编号, "done": []}
         self.skill_reply: Optional[str] = None  # 在“记一句”里点名调用 Skill（如“理解回测”）得到的回答，看完点“完成”才回到输入
         self.assistant = None
         self.reading: Optional[dict] = None  # 刚确认记下之后的“解读 → 选择 → 留意”，走完才回到空白输入
@@ -126,7 +127,7 @@ class App:
         from .assistant import Assistant
         from .skills import SkillRegistry
         self.assistant = Assistant(self.intake, SkillRegistry(store))
-        self.skill_reply = None
+        self.skill_reply, self.fb = None, None
         self.pms, self.pm_failed = {}, set()
         if self.CID not in [c for c, _, _ in store.conversations()]:
             store.new_conversation(self.CID, "对话")
@@ -136,7 +137,7 @@ class App:
         self.sess, self.sess_hours, self.sess_review = None, None, None
         self.lk = None
         self.reading = None
-        self.skill_reply, self.assistant = None, None
+        self.skill_reply, self.assistant, self.fb = None, None, None
         self.settle_pick = None
         self.salt = secrets.token_bytes(16)
 
@@ -435,7 +436,7 @@ class App:
             return render_flow([{"kind": "result", "cue": "回答", "title": "结果", "big": "", "big_note": "", "note": self.skill_reply,
                                  "act": {"url": "/skill/done", "fields": {}}}], rd=rd, library_href="/library", head_extra=HEAD_EXTRA,
                                banner=self.banner(), people_href="/people")
-        steps = self.settle_steps() or self.lock_steps() or self.clarify_steps() or self.pending_steps() or self.reading_steps()
+        steps = self.fb_steps() or self.settle_steps() or self.lock_steps() or self.clarify_steps() or self.pending_steps() or self.reading_steps()
         if not steps and w.matters and not self._has_judgment():
             # 会前准备是“你的判断 vs 另一种可能”：你还没说出判断时不调用模型，先问你
             steps = [self._say_step("你觉得他会先问什么？", w.matters[list(w.matters)[-1]].title, rd)]
@@ -458,6 +459,103 @@ class App:
         steps = steps or [self._say_step("今天想记一件什么事？", "直接说；用 @ 选谁、# 选场合", rd)]
         return render_flow(steps, rd=rd, library_href="/library", head_extra=HEAD_EXTRA, banner=self.banner(), notice=self._take_notice(),
                            say_href="" if steps[0]["kind"] == "open" else "/say", people_href="/people", draft_key="" if self.masked else "kg.draft")
+
+    # —— 点名“事件解读”：接到与记事回执相同的解读流程，绑定人物与已确认事件；缺人或缺事件先让你补，不落到竞争解释 ——
+    def _named_reading(self, text: str) -> None:
+        w = self._world()
+        names = [p for p in w.persons.values() if not p.is_self and not p.is_placeholder and not p.merged_into_id and p.display_name in text]
+        if len(names) != 1:
+            self.notice = "想解读哪一位？在话里写出他的名字，或先用 @ 选一个人。" if not names else "话里有好几位，请只写一位。"
+            return
+        pid = names[0].id
+        mine = [o for o in w.observations.values() if o.subject_person_id == pid and not o.is_interpretation]
+        if not mine:
+            self.notice = f"{names[0].display_name} 还没有已确认的记录。先记一件与他有关的事再解读。"
+            return
+        last = mine[-1].interaction_id  # 最近一件已确认的事
+        ev = [o for o in mine if o.interaction_id == last]
+        self.reading = {"counts": {"你看到的": len(ev)}, "stage": "receipt", "items": None, "pid": None, "quote": "", "picked": None, "why": "",
+                        "queue": [(pid, " … ".join(o.content for o in ev), last)], "people": [pid], "checks": []}
+
+    # —— 发言复述 / 需求澄清：每一项都要你明确“对 / 不对”或“记 / 不记”；反馈只进回测标签与词典，不生成观察 ——
+    def _start_feedback(self, text: str, sv) -> None:
+        from . import skillset as K
+        st = self.lock.store
+        msgs = [m for m in st.messages(self.CID) if m["role"] == "user"]
+        prev = msgs[-1] if msgs else None  # 点名这句之前的最近一条原话
+        st.add_message(self.CID, "user", text, now=self.intake.clock())
+        if prev is None:
+            self.notice = "还没有可以处理的发言。先记一句，再点名这个 Skill。"
+            return
+        mid, target = prev["id"], prev["text"]
+        items: list = []
+        if sv.skill == "发言复述":
+            out = K.restate(self.model, target, world=self._world(), lexicon=K.lexicon(st))
+            items = [{"type": "restate", "sent": {k: x[k] for k in ("text", "quote", "category", "label")}} for x in (out or [])]
+        else:
+            out = K.clarify(self.model, target, store=st, message_id=mid)
+            if out and out.get("question"):
+                iid = self.intake._new_iid(self.CID, mid)
+                items.append({"type": "ask", "question": out["question"], "iid": iid})
+            for dr in (out or {}).get("lexicon_drafts", []):
+                items.append({"type": "lex", "draft": dr})
+        if not items:
+            self.notice = "这句话没有可以复述 / 澄清的内容（模型不可用、输出不合格，或没有需要追问的）。"
+            return
+        self.fb = {"items": items, "i": 0, "mid": mid, "kind": sv.skill, "log": []}
+
+    def _fb_tok(self) -> str:
+        f = self.fb
+        return self.tok("fb", f["mid"], f["i"])
+
+    def fb_steps(self) -> list:
+        f = self.fb
+        if f is None:
+            return []
+        it = f["items"][f["i"]]
+        act = {"url": "/skill/fb", "fields": {"k": self._fb_tok()}}
+        if it["type"] == "restate":
+            x = it["sent"]
+            return [ask(f"我理解你说的是：{x['text']}", [("对", "", "原话：“%s”" % x["quote"]), ("不对", "", ""), ("先跳过", "", "")],
+                        cue=f"{x['label']} · 第 {f['i'] + 1}/{len(f['items'])} 句", selected=None, act=act)]
+        if it["type"] == "lex":
+            d = it["draft"]
+            return [ask(f"要把你的说法“{d['term']}”记作“{d['means']}”吗？", [("记入词典", "", "以后我按这个理解"), ("不记", "", "")],
+                        cue="说法词典 · 只有你确认才会写入", selected=None, act=act)]
+        return [open_ask(it["question"], cue="补充一下（可以跳过）", act={"url": "/skill/fb", "fields": {"k": self._fb_tok(), "answer": "1"}},
+                         skip={"url": "/skill/fb", "fields": {"k": self._fb_tok(), "choice": "skip"}})]
+
+    def fb_answer(self, k: str, choice: str, text: str = "") -> None:
+        from . import skillset as K
+        f = self.fb
+        if f is None or not hmac.compare_digest(self._fb_tok(), k):  # 只对页面上展示的这一项有效；重复或过期的提交拒绝
+            raise KeyError("fb")
+        it, st = f["items"][f["i"]], self.lock.store
+        if it["type"] == "restate":
+            if choice not in ("0", "1", "2"):
+                raise KeyError("fb")
+            if choice != "2":
+                K.record_restate_label(st, f["mid"], it["sent"], "right" if choice == "0" else "wrong")
+        elif it["type"] == "lex":
+            if choice not in ("0", "1"):
+                raise KeyError("fb")
+            if choice == "0":
+                K.confirm_lexicon(st, it["draft"])
+        else:  # 追问：绑定到这次原话所在的互动，你的回答走正常录入（草稿再确认），这里只放进待答
+            if choice == "skip":
+                pass
+            elif text.strip():
+                st.set_pending(self.CID, {"interaction_id": it["iid"], "question": it["question"]})
+                r = self.intake.handle(self.CID, text.strip())
+                st.sync_world(self._world())
+                if r.fallback:
+                    self.notice = "模型没能解析这句回答（原话已加密保存）。"
+            else:
+                raise KeyError("fb")
+        f["i"] += 1
+        if f["i"] >= len(f["items"]):
+            self.fb = None
+            self.notice = "已处理完。这些反馈只用于校准理解，不会生成观察。"
 
     def _take_notice(self) -> str:
         n, self.notice = self.notice, ""
@@ -847,7 +945,14 @@ class App:
             sc = self._scenes(scenes, newscene)
             if not answering:  # 独立的“记一句”不是回答：不续接上一个追问，也不并进同一个互动
                 self.lock.store.set_pending(self.CID, None)
-            sv = None if (answering or about or sc) else self.assistant.skills.select_named(text)
+            plain = not (answering or about or sc)
+            if plain and "事件解读" in text:
+                self._named_reading(text)
+                return
+            sv = None if not plain else self.assistant.skills.select_named(text)
+            if sv is not None and sv.skill in ("发言复述", "需求澄清"):
+                self._start_feedback(text, sv)
+                return
             if sv is not None:  # 话里点名了某个 Skill（理解回测、发言复述、规律提炼……）：走 Assistant 的正式入口，不当成一条记录
                 rep = self.assistant._run_skill(self.CID, text, sv, self.model)
                 self.skill_reply = rep.text
@@ -1055,6 +1160,8 @@ def make_handler(app: App):
                     elif path in ("/reading/next", "/reading/pick", "/reading/signal", "/reading/fact"):
                         app.reading_next({"/reading/fact": "fact", "/reading/next": "view", "/reading/pick": "pick", "/reading/signal": "signal"}[path],
                                          (form.get("choice") or [""])[0])
+                    elif path == "/skill/fb":
+                        app.fb_answer((form.get("k") or [""])[0], (form.get("choice") or [""])[0], (form.get("text") or [""])[0][:4000])
                     elif path == "/skill/done":
                         app.skill_reply = None
                     elif path == "/reading/start":

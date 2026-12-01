@@ -260,7 +260,7 @@ def replay(store, model, lbls: list, world: Optional[World] = None) -> list:
     每条只给当时已有的词典（按 message_id 切分），避免用未来信息作弊。重放默认只该用本地模型。
     两类“多记”也要算：候选模型在你确认过的草稿之外多生成的草稿（action=extra）、重新生成了你当时拒绝过的草稿（action=rejected_again）；
     它们进入臆补率，否则“多生成错误草稿”的版本会被误判成不比旧版差。"""
-    out, cache = [], {}
+    out, cache, used = [], {}, {}
     for x in lbls:
         if x["skill"] != EXTRACT_ID or (x["final"] is None and x["action"] != "rejected"):
             continue
@@ -276,10 +276,11 @@ def replay(store, model, lbls: list, world: Optional[World] = None) -> list:
         text, drafts = cache[mid]
         sp = x["spans"][0] if x["spans"] else None
         hit = None
-        for dft in drafts:
+        for j, dft in enumerate(drafts):  # 同一原话内一对一：一条旧标签只认领一条新草稿，认领过的不再被别的标签复用
             s_ = find_span(text, dft.get("source_quote", ""))
-            if s_ and sp and s_[0] < sp["end"] and sp["start"] < s_[1]:
+            if j not in used.setdefault(mid, set()) and s_ and sp and s_[0] < sp["end"] and sp["start"] < s_[1]:
                 hit = dft
+                used[mid].add(j)
                 break
         prop = {"kind": hit.get("kind"), "reporter_name": hit.get("reporter"), "subject_name": hit.get("subject"),
                 "is_interpretation": hit.get("is_interpretation"), "occurred": hit.get("occurred"),
@@ -291,12 +292,11 @@ def replay(store, model, lbls: list, world: Optional[World] = None) -> list:
                 out.append(x)
             continue
         out.append({**x, "proposed": {**x["proposed"], **prop}})
-    for mid, (text, drafts) in cache.items():  # 新版本在这条原话上多生成的、与任何旧标签都不重叠的草稿
-        covered = [sp for x in lbls if x["message_id"] == mid for sp in x["spans"]]
-        for dft in drafts:
+    for mid, (text, drafts) in cache.items():  # 没被任何旧标签认领的新草稿：多生成的（含对同一处的重复草稿）
+        for j, dft in enumerate(drafts):
             s_ = find_span(text, dft.get("source_quote", ""))
-            if s_ and not any(s_[0] < c["end"] and c["start"] < s_[1] for c in covered):
-                out.append({"id": f"extra-{mid}-{s_[0]}", "skill": EXTRACT_ID, "action": "extra", "message_id": mid,
+            if s_ and j not in used.get(mid, set()):
+                out.append({"id": f"extra-{mid}-{j}", "skill": EXTRACT_ID, "action": "extra", "message_id": mid,
                             "spans": [{"message_id": mid, "start": s_[0], "end": s_[1]}], "final": None,
                             "proposed": {"kind": dft.get("kind"), "reporter_name": dft.get("reporter"), "subject_name": dft.get("subject"),
                                          "is_interpretation": dft.get("is_interpretation"), "occurred": dft.get("occurred"),

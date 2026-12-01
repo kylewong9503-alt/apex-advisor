@@ -1121,3 +1121,72 @@ def test_ordinary_note_with_a_skill_question_phrase_is_still_recorded(tmp_path):
         assert s.app.skill_reply is None  # 只认点名，普通记录里碰巧出现的问法不触发
     finally:
         s.shutdown(); s.server_close()
+
+
+RESTATE_OUT = {"sentences": [{"text": "你的老板 F 向你要 A 和 B 的合作", "source_quote": "F 突然跟我要 A 和 B 的合作", "category": "seen"}]}
+CLARIFY_OUT = {"intent": "record", "slots": {"person": "F", "matter": None, "when": None}, "question": "她要合作是为了哪个项目？",
+               "lexicon_drafts": [{"term": "老板", "means": "直属上级", "source_quote": "我的老板"}]}
+
+
+def test_restate_feedback_is_bound_to_the_sentence_and_not_an_observation(tmp_path):
+    from people_reading import skillset as K
+    s = _reading_server(tmp_path, [RESTATE_OUT])
+    try:
+        ck = login(s)
+        req(s, "POST", "/say", "text=" + quote(READ_TEXT), headers=ck)
+        n_obs = len(s.app.w.observations)
+        assert req(s, "POST", "/say", "text=" + quote("发言复述"), headers=ck)[0] == 303
+        body = req(s, "GET", "/", headers=ck)[2].split("<script>")[0]
+        assert "我理解你说的是：你的老板 F 向你要 A 和 B 的合作" in body and "原话：“F 突然跟我要 A 和 B 的合作”" in body
+        k = s.app.tok("fb", s.app.fb["mid"], 0)
+        assert req(s, "POST", "/skill/fb", "choice=1&k=bogus", headers=ck)[0] == 409  # 不是页面上这一项
+        assert req(s, "POST", "/skill/fb", f"choice=7&k={k}", headers=ck)[0] == 409
+        assert req(s, "POST", "/skill/fb", f"choice=1&k={k}", headers=ck)[0] == 303
+        assert req(s, "POST", "/skill/fb", f"choice=1&k={k}", headers=ck)[0] == 409  # 重复提交不会再写一条
+        lb = [x for x in K.labels(s.app.lock.store) if x["skill"] == K.RESTATE.id]
+        assert [(x["action"], x["message_id"]) for x in lb] == [("wrong", s.app.lock.store.messages("main")[0]["id"])]
+        assert lb[0]["proposed"]["quote"] == "F 突然跟我要 A 和 B 的合作"
+        assert len(s.app.w.observations) == n_obs and s.app.fb is None  # 不生成观察
+    finally:
+        s.shutdown(); s.server_close()
+
+
+def test_clarify_question_is_bound_and_lexicon_needs_explicit_confirmation(tmp_path):
+    from people_reading import skillset as K
+    s = _reading_server(tmp_path, [CLARIFY_OUT])
+    try:
+        ck = login(s)
+        req(s, "POST", "/say", "text=" + quote("我的老板 F 突然跟我要 A 和 B 的合作"), headers=ck)
+        req(s, "POST", "/say", "text=" + quote("需求澄清"), headers=ck)
+        body = req(s, "GET", "/", headers=ck)[2].split("<script>")[0]
+        assert "她要合作是为了哪个项目" in body
+        k0 = s.app.tok("fb", s.app.fb["mid"], 0)
+        assert req(s, "POST", "/skill/fb", f"choice=skip&k={k0}", headers=ck)[0] == 303  # 跳过追问：不写任何东西
+        assert not K.lexicon(s.app.lock.store)
+        body = req(s, "GET", "/", headers=ck)[2].split("<script>")[0]
+        assert "“老板”记作“直属上级”" in body
+        assert req(s, "POST", "/skill/fb", f"choice=0&k={k0}", headers=ck)[0] == 409  # 上一题的标识不能答到这一题
+        k1 = s.app.tok("fb", s.app.fb["mid"], 1)
+        assert req(s, "POST", "/skill/fb", f"choice=0&k={k1}", headers=ck)[0] == 303
+        assert [(e["term"], e["means"]) for e in K.lexicon(s.app.lock.store)] == [("老板", "直属上级")]
+    finally:
+        s.shutdown(); s.server_close()
+
+
+def test_named_event_reading_needs_a_person_and_a_confirmed_event(tmp_path):
+    s = _reading_server(tmp_path, [READ_OUT])
+    try:
+        ck = login(s)
+        req(s, "POST", "/say", "text=" + quote("事件解读"), headers=ck)
+        assert "想解读哪一位" in req(s, "GET", "/", headers=ck)[2] and s.app.reading is None  # 缺人：先让你补，不落到竞争解释
+        req(s, "POST", "/say", "text=" + quote(READ_TEXT), headers=ck)
+        did = s.app.lock.store.drafts(status="pending")[0]["id"]
+        req(s, "POST", "/confirm", f"id={did}&choice=0", headers=ck)
+        req(s, "POST", "/reading/done", headers=ck)
+        s.app.model.outputs.append(READ_OUT)
+        req(s, "POST", "/say", "text=" + quote("事件解读 F"), headers=ck)
+        assert s.app.reading and s.app.reading["stage"] == "receipt" and s.app.reading["queue"][0][0] == "F"  # 绑定人物与已确认事件
+        req(s, "POST", "/reading/start", headers=ck)
+        assert "几种说得通的解释" in req(s, "GET", "/", headers=ck)[2]
+    finally:
+        s.shutdown(); s.server_close()
