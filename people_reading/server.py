@@ -95,6 +95,8 @@ class App:
         self.sess_hours: Optional[float] = None
         self.sess_review: Optional[dict] = None
         self.notice = ""  # 下一次渲染时给你看一次的提示（比如模型没能解析）
+        self.skill_reply: Optional[str] = None  # 在“记一句”里点名调用 Skill（如“理解回测”）得到的回答，看完点“完成”才回到输入
+        self.assistant = None
         self.reading: Optional[dict] = None  # 刚确认记下之后的“解读 → 选择 → 留意”，走完才回到空白输入
         self.settle_pick: Optional[list] = None  # 同一场会有多个（行为，版本）要结算时，先让你选一项
         self.salt = secrets.token_bytes(16)  # 把提交绑定到所显示题目的标识：带盐哈希，不含任何原文
@@ -121,6 +123,10 @@ class App:
         self.w, _ = store.load_world()
         self.intake = Intake(store, self.w, self.model)
         self.intake.adopt_world()
+        from .assistant import Assistant
+        from .skills import SkillRegistry
+        self.assistant = Assistant(self.intake, SkillRegistry(store))
+        self.skill_reply = None
         self.pms, self.pm_failed = {}, set()
         if self.CID not in [c for c, _, _ in store.conversations()]:
             store.new_conversation(self.CID, "对话")
@@ -130,6 +136,7 @@ class App:
         self.sess, self.sess_hours, self.sess_review = None, None, None
         self.lk = None
         self.reading = None
+        self.skill_reply, self.assistant = None, None
         self.settle_pick = None
         self.salt = secrets.token_bytes(16)
 
@@ -424,6 +431,10 @@ class App:
         store = self.lock.store
         w = self._world()
         rd = Redactor(w, "masked" if self.masked else "code")
+        if self.skill_reply is not None:
+            return render_flow([{"kind": "result", "cue": "回答", "title": "结果", "big": "", "big_note": "", "note": self.skill_reply,
+                                 "act": {"url": "/skill/done", "fields": {}}}], rd=rd, library_href="/library", head_extra=HEAD_EXTRA,
+                               banner=self.banner(), people_href="/people")
         steps = self.settle_steps() or self.lock_steps() or self.clarify_steps() or self.pending_steps() or self.reading_steps()
         if not steps and w.matters and not self._has_judgment():
             # 会前准备是“你的判断 vs 另一种可能”：你还没说出判断时不调用模型，先问你
@@ -836,6 +847,12 @@ class App:
             sc = self._scenes(scenes, newscene)
             if not answering:  # 独立的“记一句”不是回答：不续接上一个追问，也不并进同一个互动
                 self.lock.store.set_pending(self.CID, None)
+            sv = None if (answering or about or sc) else self.assistant.skills.select_named(text)
+            if sv is not None:  # 话里点名了某个 Skill（理解回测、发言复述、规律提炼……）：走 Assistant 的正式入口，不当成一条记录
+                rep = self.assistant._run_skill(self.CID, text, sv, self.model)
+                self.skill_reply = rep.text
+                self.lock.store.sync_world(self._world())
+                return
             r = self.intake.handle(self.CID, text, about=about, scenes=sc)
             self.lock.store.sync_world(self._world())
             if r.fallback:
@@ -1038,6 +1055,8 @@ def make_handler(app: App):
                     elif path in ("/reading/next", "/reading/pick", "/reading/signal", "/reading/fact"):
                         app.reading_next({"/reading/fact": "fact", "/reading/next": "view", "/reading/pick": "pick", "/reading/signal": "signal"}[path],
                                          (form.get("choice") or [""])[0])
+                    elif path == "/skill/done":
+                        app.skill_reply = None
                     elif path == "/reading/start":
                         app.reading_start()
                     elif path == "/reading/watch":

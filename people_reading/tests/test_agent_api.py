@@ -76,7 +76,7 @@ def test_mcp_server_lists_tools_over_stdio(tmp_path):
 
     async def go():
         params = StdioServerParameters(command=sys.executable, args=["-m", "people_reading.mcp_server", "--db", p],
-                                       env={**os.environ, "KAGAMI_PASSPHRASE": PW})
+                                       env={**os.environ, "KAGAMI_PASSPHRASE": PW, "PR_ALLOW_EXTERNAL": "1"})
         async with stdio_client(params) as (r, w):
             async with ClientSession(r, w) as s:
                 await s.initialize()
@@ -114,3 +114,24 @@ def test_old_events_are_marked_as_recalled(k):
     assert d["source_mode"] == "recalled"
     k.confirm([d["id"]])
     assert next(iter(k.w.observations.values())).source_mode == "recalled"
+
+
+def test_mcp_refuses_to_start_without_explicit_opt_in(tmp_path):
+    import os, subprocess, sys
+    p = str(tmp_path / "o.db")
+    Store(p, PW).close()
+    env = {k: v for k, v in os.environ.items() if k != "PR_ALLOW_EXTERNAL"}
+    r = subprocess.run([sys.executable, "-m", "people_reading.mcp_server", "--db", p], env={**env, "KAGAMI_PASSPHRASE": PW},
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode != 0 and "PR_ALLOW_EXTERNAL=1" in r.stderr
+
+
+def test_about_is_only_a_default_and_never_rewrites_a_named_stranger(k):
+    k, _ = k
+    k.add_person("甲")
+    r = k.record("乙在会上问预算", [{"subject": "乙", "source_quote": "乙在会上问预算"}], about="甲")
+    assert r["drafts"][0]["subject"] != "甲"  # 明确写的是乙：不能被改成 about 指定的甲
+    k.confirm([r["drafts"][0]["id"]])
+    assert all(o.subject_person_id != next(p.id for p in k._people() if p.display_name == "甲") for o in k.w.observations.values())
+    r2 = k.record("今天又提到预算", [{"source_quote": "今天又提到预算"}], about="甲")  # 没写 subject：用 about 当默认
+    assert r2["drafts"][0]["subject"] == "甲"

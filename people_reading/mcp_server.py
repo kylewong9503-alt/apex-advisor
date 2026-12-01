@@ -4,7 +4,7 @@
     KAGAMI_PASSPHRASE=... python -m people_reading.mcp_server --db my.db
 库要先用  python -m people_reading.server --db my.db --init  建好。
 注意：同一个库同一时间只允许一个写者（网页版或一个 MCP 服务）：用文件锁保证，第二个会拒绝启动。
-需要额外安装：pip install mcp
+需要额外安装：pip install "mcp>=1.2,<3"
 """
 from __future__ import annotations
 
@@ -80,6 +80,12 @@ def main(argv=None) -> None:
     a = ap.parse_args(argv)
     if not os.path.exists(a.db):
         raise SystemExit("库不存在。先运行：python -m people_reading.server --db %s --init" % a.db)
+    if os.environ.get("PR_ALLOW_EXTERNAL") != "1":  # 与网页版外部模型同一道开关：这个入口会把真实姓名和原话交给你接入的 AI 客户端
+        raise SystemExit("这个入口会把真实人物的姓名和原话交给你接入的 AI 客户端。确认接受后，在配置的 env 里加 PR_ALLOW_EXTERNAL=1 再启动。")
+    try:
+        import mcp  # noqa: F401
+    except ImportError:
+        raise SystemExit("需要安装 MCP：pip install \"mcp>=1.2,<3\"")
     pw = os.environ.get("KAGAMI_PASSPHRASE")
     if not pw:
         raise SystemExit("请用环境变量 KAGAMI_PASSPHRASE 提供口令（不要写在命令行里）")

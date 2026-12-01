@@ -205,6 +205,11 @@ def metrics(lbls: list) -> dict:
         per[f] = {"right": sum(1 for a, b in pairs if a == b), "n": len(pairs)}
         filled_wrong += sum(1 for a, b in pairs if a not in (None, "") and b in (None, ""))
         total += len(pairs)
+    for x in obs:  # 多生成的草稿（你没确认过的）：它们填的字段都算“填了、被你改回空”
+        if x["action"] in ("extra", "rejected_again"):
+            for f in FIELDS:
+                total += 1
+                filled_wrong += 1 if x["proposed"].get(f) not in (None, "") else 0
     rs = [x for x in lbls if x["skill"] == RESTATE.id]
     right = sum(v["right"] for v in per.values())
     return {"labels": len(lbls), "drafts": len(obs), "rejected": sum(1 for x in obs if x["action"] == "rejected"),
@@ -252,10 +257,12 @@ def split(lbls: list, holdout: float = 0.2) -> tuple:
 
 def replay(store, model, lbls: list, world: Optional[World] = None) -> list:
     """用待测模型/版本重放原话，得到新一版的“模型原版”，再与你当时的最终版对比。
-    每条只给当时已有的词典（按 message_id 切分），避免用未来信息作弊。重放默认只该用本地模型。"""
+    每条只给当时已有的词典（按 message_id 切分），避免用未来信息作弊。重放默认只该用本地模型。
+    两类“多记”也要算：候选模型在你确认过的草稿之外多生成的草稿（action=extra）、重新生成了你当时拒绝过的草稿（action=rejected_again）；
+    它们进入臆补率，否则“多生成错误草稿”的版本会被误判成不比旧版差。"""
     out, cache = [], {}
     for x in lbls:
-        if x["skill"] != EXTRACT_ID or x["action"] == "rejected" or x["final"] is None:
+        if x["skill"] != EXTRACT_ID or (x["final"] is None and x["action"] != "rejected"):
             continue
         mid = x["message_id"]
         if mid not in cache:
@@ -270,14 +277,30 @@ def replay(store, model, lbls: list, world: Optional[World] = None) -> list:
         sp = x["spans"][0] if x["spans"] else None
         hit = None
         for dft in drafts:
-            s = find_span(text, dft.get("source_quote", ""))
-            if s and sp and s[0] < sp["end"] and sp["start"] < s[1]:
+            s_ = find_span(text, dft.get("source_quote", ""))
+            if s_ and sp and s_[0] < sp["end"] and sp["start"] < s_[1]:
                 hit = dft
                 break
         prop = {"kind": hit.get("kind"), "reporter_name": hit.get("reporter"), "subject_name": hit.get("subject"),
                 "is_interpretation": hit.get("is_interpretation"), "occurred": hit.get("occurred"),
                 "behavior_key": hit.get("behavior_key")} if hit else {f: None for f in FIELDS}
+        if x["action"] == "rejected":
+            if hit:  # 你当时拒绝的，新版本又生成了
+                out.append({**x, "action": "rejected_again", "proposed": {**x["proposed"], **prop}})
+            else:
+                out.append(x)
+            continue
         out.append({**x, "proposed": {**x["proposed"], **prop}})
+    for mid, (text, drafts) in cache.items():  # 新版本在这条原话上多生成的、与任何旧标签都不重叠的草稿
+        covered = [sp for x in lbls if x["message_id"] == mid for sp in x["spans"]]
+        for dft in drafts:
+            s_ = find_span(text, dft.get("source_quote", ""))
+            if s_ and not any(s_[0] < c["end"] and c["start"] < s_[1] for c in covered):
+                out.append({"id": f"extra-{mid}-{s_[0]}", "skill": EXTRACT_ID, "action": "extra", "message_id": mid,
+                            "spans": [{"message_id": mid, "start": s_[0], "end": s_[1]}], "final": None,
+                            "proposed": {"kind": dft.get("kind"), "reporter_name": dft.get("reporter"), "subject_name": dft.get("subject"),
+                                         "is_interpretation": dft.get("is_interpretation"), "occurred": dft.get("occurred"),
+                                         "behavior_key": dft.get("behavior_key")}})
     return out
 
 
@@ -338,7 +361,7 @@ def pattern_cards(w: World, person_id: str) -> list:
     """只说“在 X 条件下发生 a/b 次”，不跨人泛化；回忆材料与更正重算不计（沿用 build_packet 的口径）。"""
     pk = build_packet(w, person_id)
     cards = []
-    for key, label in (("dim_a", "对我 vs 对同级"), ("dim_b", "我提交 vs 别人提交"), ("dim_c", "近期 vs 过去")):
+    for key, label in (("dim_a", "对我 vs 对同级"), ("dim_b", "X 对我 vs 其他人对我"), ("dim_c", "近期 vs 过去")):
         d = pk[key]
         cards.append({"kind": "条件发生率", "condition": label, "text": d.get("text", ""),
                       "enough": d.get("state") != "待区分", "state": "候选" if d.get("state") == "待区分" else "检验中"})
@@ -416,7 +439,7 @@ READ_EVENT = SkillVersion(
     "事件解读", 1, "你记下一件事后，给出 2–3 种都说得通的解释，每种附上原话里的依据和以后能分清它的现象。",
     applicable_questions=("怎么看这件事", "怎么理解"), inputs=("你刚确认记下的原话", "相关人物"),
     steps=("读原话", "提出互不相同的解释，每个挂原话里的依据", "给出能分清它们的、不必问对方的观察"),
-    output_format="解释 + 原话依据 + 分清它的现象；解释本身不是观察，不计入任何比较", allowed_actions=("假设草稿（模型提出）", "watch 待办（你确认）"))
+    output_format="解释 + 原话依据 + 分清它的现象；解释本身不是观察，不计入任何比较", allowed_actions=("假设草稿（模型提出）", "watch 待办（你确认）"), web_only=True)
 BUILTIN[READ_EVENT.skill] = READ_EVENT
 
 SYSTEM_READ = """用户刚记下一件事。给出 2–3 种都说得通、而且互相不同的解释，只输出 JSON：

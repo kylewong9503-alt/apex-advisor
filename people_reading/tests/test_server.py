@@ -1097,3 +1097,27 @@ def test_invalid_citation_does_not_claim_the_dedupe_slot():
     items = [ok("她在找素材", "模型改写的依据", "之后是否引用"), ok("她在找素材", "突然跟我要", "之后是否引用"), ok("她在试探资源", "A 和 B 的合作", "之后是否追问")]
     got = read_event(ScriptedModel([{"explanations": items}]), text)
     assert got and [x["statement"] for x in got] == ["她在找素材", "她在试探资源"]
+
+
+def test_naming_a_skill_in_say_runs_it_instead_of_recording(tmp_path):
+    s = _reading_server(tmp_path, [])
+    try:
+        ck = login(s)
+        assert req(s, "POST", "/say", "text=" + quote("理解回测"), headers=ck)[0] == 303
+        assert not s.app.lock.store.drafts()  # 没有被当成一条记录
+        body = req(s, "GET", "/", headers=ck)[2].split("<script>")[0]
+        assert "理解回测@v" in body and "字段准确率" in body
+        assert req(s, "POST", "/skill/done", headers=ck)[0] == 303
+        assert "字段准确率" not in req(s, "GET", "/", headers=ck)[2].split("<script>")[0]
+    finally:
+        s.shutdown(); s.server_close()
+
+
+def test_ordinary_note_with_a_skill_question_phrase_is_still_recorded(tmp_path):
+    s = _reading_server(tmp_path, [])
+    try:
+        ck = login(s)
+        req(s, "POST", "/say", "text=" + quote("我不知道怎么理解这件事"), headers=ck)
+        assert s.app.skill_reply is None  # 只认点名，普通记录里碰巧出现的问法不触发
+    finally:
+        s.shutdown(); s.server_close()

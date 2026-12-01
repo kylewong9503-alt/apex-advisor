@@ -31,6 +31,7 @@ class SkillVersion:
     steps: tuple
     output_format: str
     allowed_actions: tuple
+    web_only: bool = False  # True：只从网页流程的按钮进入，不开放“点名 / 按问题自选”的对话入口（避免两套入口给出不同输出）
 
     @property
     def id(self) -> str:
@@ -72,11 +73,18 @@ class SkillRegistry:
 
     def select(self, text: str) -> Optional[SkillVersion]:
         """点名调用优先（“用竞争解释分析一下”）；否则按适用问题关键词自选。没有合适的返回 None。"""
+        sv = self.select_named(text)
+        if sv is not None:
+            return sv
         for name, sv in self.versions.items():
-            if self.enabled.get(name) and name in text:
+            if self.enabled.get(name) and not sv.web_only and any(q in text for q in sv.applicable_questions):
                 return sv
+        return None
+
+    def select_named(self, text: str) -> Optional[SkillVersion]:
+        """只认点名（话里写了 Skill 名字）。网页的“记一句”只用这个：普通记录里碰巧出现“怎么理解”之类不会被当成调用。"""
         for name, sv in self.versions.items():
-            if self.enabled.get(name) and any(q in text for q in sv.applicable_questions):
+            if self.enabled.get(name) and not sv.web_only and name in text:
                 return sv
         return None
 
@@ -176,8 +184,7 @@ NUM = re.compile(r"\d+(?:\.\d+)?(?:/\d+)?%?")
 
 def numbers_ok(text: str, packet: dict) -> bool:
     """R7：叙述里出现的数字必须都能在证据包里找到（含 a/b 形式）。"""
-    allowed = set(NUM.findall(json.dumps(packet, ensure_ascii=False, default=str)))
-    allowed |= {str(i) for i in range(0, 11)}  # “一次”“两次”之类的小序数不算越界
+    allowed = set(NUM.findall(json.dumps(packet, ensure_ascii=False, default=str)))  # 次数必须严格来自证据包；没有“小数字豁免”
     return all(t in allowed for t in NUM.findall(text)) and not any(w in text for w in FORBIDDEN)
 
 

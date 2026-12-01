@@ -109,15 +109,19 @@ class Kagami:
             if kind not in KINDS:
                 raise ValueError(f"kind 只能是 {KINDS}")
             q = x.get("source_quote") or ""
-            drafts.append({"kind": kind, "reporter": x.get("reporter") or "我", "subject": x["subject"],
+            subj = (x.get("subject") or about or "").strip()  # about 只在没写 subject 时当默认；明确写了别人就是别人，不改成 about
+            if not subj:
+                raise ValueError("每条观察都要有 subject（或给 about）")
+            drafts.append({"kind": kind, "reporter": x.get("reporter") or "我", "subject": subj,
                            "content": x.get("content") or q, "is_interpretation": bool(x.get("is_interpretation", False)),
                            "source_quote": q, "behavior_key": None, "occurred": None})
         ext = {"intent": "record", "reply": None, "clarifying_question": None, "interaction": None, "drafts": drafts}
         self.intake.model = ScriptedModel([ext])
-        about_id = self._find(about).id if about else None
         from . import scenes as SC
         sc = tuple(SC.add_custom(self.store, s) if s not in SC.all_scenes(self.store) else s for s in (scenes or []))
-        r = self.intake.handle(self.CID, text, hours_since_event=max(0.0, float(hours_since_event)), about=about_id, scenes=sc)
+        if about:
+            self._find(about)  # 校验：about 必须是已有的人
+        r = self.intake.handle(self.CID, text, hours_since_event=max(0.0, float(hours_since_event)), scenes=sc)
         self.store.sync_world(self.w)
         if r.fallback:
             raise ValueError("没能解析：" + (self.intake.last_error or "输出格式不对"))

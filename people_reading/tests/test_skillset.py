@@ -142,3 +142,48 @@ def test_suite_registered_and_routed(tmp_path):
     assert "理解回测@v1" in a.handle("c1", "回测一下").text
     assert "档案补全@v1" in a.handle("c1", "X 还缺什么").text
     assert "暂时给不出" in a.handle("c1", "对 X 有什么建议").text  # 脚本模型已用完：不编造
+
+
+def test_small_counts_must_come_from_the_packet():
+    from people_reading.skills import numbers_ok
+    assert not numbers_ok("他追问了 9 次", {})  # 空证据包：没有“小数字豁免”
+    assert numbers_ok("他追问了 3 次", {"n": 3})
+    assert not numbers_ok("他追问了 4 次", {"n": 3})
+
+
+def test_pattern_card_b_title_matches_the_algorithm():
+    from people_reading import skillset as K
+    import inspect
+    src = inspect.getsource(K.pattern_cards)
+    assert "X 对我 vs 其他人对我" in src and "我提交 vs 别人提交" not in src
+
+
+def test_named_web_path_skips_web_only_event_reading():
+    from people_reading.skills import SkillRegistry
+    reg = SkillRegistry()
+    assert reg.select("怎么理解这件事") is None  # 事件解读只从网页流程的按钮进入
+    assert reg.select_named("理解回测") is not None and reg.select_named("事件解读") is None
+
+
+def test_replay_counts_extra_wrong_drafts_and_regenerated_rejections(tmp_path):
+    outs = [extraction(drafts=[D_BEH]) for _ in range(3)]
+    st, it = mk(tmp_path, outs)
+    for i in range(3):
+        it.confirm(it.handle("c1", f"第{i}次：X 连问三次谁负责").draft_ids[0])
+    lbls = K.labels(st)
+    old = K.metrics(lbls)
+    wrong = dict(D_BEH, source_quote="X 连问三次谁负责", content="叫停项目", kind="quote", subject="Y")
+    same_text_extra = dict(D_BEH, source_quote="第2次", content="多生成", kind="hearsay", subject="Z")  # 与已确认草稿不重叠的另一段
+    new = K.metrics(K.replay(st, ScriptedModel([extraction(drafts=[D_BEH, same_text_extra])] * 3), lbls))
+    assert new["drafts"] > old["drafts"] and new["hallucination_rate"] > (old["hallucination_rate"] or 0)  # 多生成的草稿被计入
+    adv = K.enable_advice(old, new)
+    assert adv["recommend"] is False and adv["hallucination_ok"] is False
+
+
+def test_replay_flags_a_rejected_draft_that_comes_back(tmp_path):
+    st, it = mk(tmp_path, [extraction(drafts=[D_BEH])])
+    it.reject(it.handle("c1", TEXT).draft_ids[0])
+    lbls = K.labels(st)
+    rep = K.replay(st, ScriptedModel([extraction(drafts=[D_BEH])]), lbls)
+    assert [x["action"] for x in rep] == ["rejected_again"]
+    assert K.metrics(rep)["hallucination_rate"] and K.metrics(rep)["hallucination_rate"] > 0
