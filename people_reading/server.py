@@ -664,8 +664,9 @@ class App:
         pf = build_profile(w, pid, self.lock.store)
         nopen = sum(1 for f in w.followups if f.kind == "watch" and f.target_ref == pid and f.status == "open")
         hint = f"<p class='mut'>有 {nopen} 条待核对的观察：下次记到这个人时留意。</p>" if nopen else ""
-        head = hint + f"<p><a class='btn p' style='display:inline-block;text-decoration:none;padding:8px 16px' href='/say?who={E(tok)}'>记一件与此人有关的事</a></p>"
-        return self._page("档案", head + render_profile(pf, rd))
+        head = hint + f"<p><a class='btn p' style='display:inline-block;text-decoration:none;padding:10px 18px;background:var(--ai);color:var(--on-ai);border-radius:var(--radius-sm)' href='/say?who={E(tok)}'>记一件与此人有关的事</a></p>"
+        import re as _re
+        return self._page("档案", head + _re.sub(r"<button>[^<]*</button>", "", render_profile(pf, rd), count=1))  # 页面里这个“继续聊”按钮没有动作：去掉，入口就是上面的链接
 
     def library_html(self) -> str:
         store = self.lock.store

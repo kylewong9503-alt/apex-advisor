@@ -14,7 +14,7 @@ import math
 # static/noto-serif-sc.css 里是 101 片 unicode-range 切片的 @font-face；浏览器只取页面上出现的字所在的切片。
 FONTS_DIR = __import__("pathlib").Path(__file__).parent / "static" / "fonts"
 FONTS_CSS_FILE = __import__("pathlib").Path(__file__).parent / "static" / "noto-serif-sc.css"
-FONT_LINK = "<link rel='stylesheet' href='fonts.css'>"
+FONT_LINK = "<link rel='stylesheet' href='/fonts.css'>"  # 绝对路径：/person/xxx 这类子路径页面也能取到字体
 SERIF = '"Noto Serif SC","Source Han Serif SC","Source Han Serif CN","Noto Serif CJK SC","Songti SC","STSong","SimSun",serif'
 
 

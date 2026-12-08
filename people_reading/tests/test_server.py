@@ -396,7 +396,7 @@ def test_serif_font_served_locally_without_login_and_csp_allows_only_self(srv):
     assert req(srv, "GET", "/fonts/../server.py")[0] == 404 and req(srv, "GET", "/fonts/anything.woff2")[0] == 404  # 不能读到别的文件
     ck = login(srv)
     st, h, page = req(srv, "GET", "/", headers=ck)
-    assert "font-src 'self'" in h["Content-Security-Policy"] and "href='fonts.css'" in page
+    assert "font-src 'self'" in h["Content-Security-Policy"] and "href='/fonts.css'" in page
     assert "fonts.googleapis" not in page and "https://" not in page
     assert "Noto Serif SC" in page and "Inter" not in page and "Noto Sans SC" not in page  # 全部是思源宋体
 
@@ -1188,5 +1188,20 @@ def test_named_event_reading_needs_a_person_and_a_confirmed_event(tmp_path):
         assert s.app.reading and s.app.reading["stage"] == "receipt" and s.app.reading["queue"][0][0] == "F"  # 绑定人物与已确认事件
         req(s, "POST", "/reading/start", headers=ck)
         assert "几种说得通的解释" in req(s, "GET", "/", headers=ck)[2]
+    finally:
+        s.shutdown(); s.server_close()
+
+
+def test_subpath_pages_load_fonts_from_the_site_root_and_profile_has_no_dead_button(tmp_path):
+    s = _reading_server(tmp_path, [READ_OUT])
+    try:
+        ck = login(s)
+        req(s, "POST", "/say", "text=" + quote(READ_TEXT), headers=ck)
+        did = s.app.lock.store.drafts(status="pending")[0]["id"]
+        req(s, "POST", "/confirm", f"id={did}&choice=0", headers=ck)
+        tok = req(s, "GET", "/people", headers=ck)[2].split("/person/")[1].split("'")[0]
+        pr = req(s, "GET", "/person/" + tok, headers=ck)[2]
+        assert "href='/fonts.css'" in pr  # 相对路径会变成 /person/fonts.css（404），字体退回系统字体
+        assert "继续聊" not in pr and "/say?who=" + tok in pr
     finally:
         s.shutdown(); s.server_close()
