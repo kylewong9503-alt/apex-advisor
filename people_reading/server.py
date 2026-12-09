@@ -630,15 +630,33 @@ class App:
                            pre_who=who, draft_key="" if self.masked else "kg.draft")
 
     def _page(self, title: str, body: str) -> str:
+        """人物列表 / 档案页的外壳：与首页同一套 Kagami 版式（顶部标志与导航、青海波窄带、衬线字、发丝线分区）。"""
         from .privacy import NO_CAPTURE_META, PRINT_GUARD_CSS
-        from .theme import BASE_CSS, mark_data_uri
-        css = (BASE_CSS + "main{padding-top:var(--space-4)}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-6)}"
-               ".pl{display:flex;justify-content:space-between;align-items:center;min-height:52px;border-top:1px solid var(--line);color:var(--ink);text-decoration:none}"
-               ".pl small{color:var(--ink-muted)}input.q{margin-bottom:var(--space-4)}")
+        from .theme import BASE_CSS, mark_svg, mark_data_uri, wave_band
+        css = (BASE_CSS + """
+main{max-width:760px;padding:var(--space-4) var(--space-6) var(--space-16)}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:var(--space-4)}
+.brand{display:flex;align-items:center;gap:10px;font:600 18px/1 var(--font-display);letter-spacing:.06em;color:var(--ink);text-decoration:none}
+.brand svg{border-radius:9px}
+.nav{display:flex;gap:20px;font-size:14px}.nav a{color:var(--ink);text-underline-offset:5px}
+.wave{height:22px;margin:0 0 var(--space-8);opacity:.9}
+h1{font:600 34px/44px var(--font-display);letter-spacing:.04em;margin:0 0 var(--space-2)}
+.cta{display:inline-flex;align-items:center;min-height:44px;padding:0 20px;margin:var(--space-2) 0 var(--space-6);background:var(--ai);color:var(--on-ai);border-radius:var(--radius-sm);text-decoration:none;font-weight:500;letter-spacing:.04em}
+section>h2{font:600 34px/44px var(--font-display);letter-spacing:.04em;margin:0 0 var(--space-4)}
+section>h3{font:500 12px/18px var(--font-sans);letter-spacing:.18em;color:var(--ink-muted);margin:var(--space-8) 0 var(--space-1);padding-top:var(--space-3);border-top:1px solid var(--line)}
+section>h3 .mut{letter-spacing:0;font-size:12px}
+ul{list-style:none;margin:0;padding:0}li{padding:var(--space-2) 0;border-top:1px dotted var(--line)}li:first-child{border-top:0}
+li .mut{font-size:13px}.tag{color:var(--ink-muted);font-size:13px}
+.sfilter{display:flex;gap:16px;flex-wrap:wrap;margin:var(--space-2) 0}
+.pl{display:flex;justify-content:space-between;align-items:center;min-height:56px;border-top:1px solid var(--line);color:var(--ink);text-decoration:none;font-size:17px}
+.pl:last-child{border-bottom:1px solid var(--line)}.pl small{color:var(--ink-muted);font-size:13px}
+@media(max-width:520px){main{padding:var(--space-3) var(--space-4) var(--space-12)}h1,section>h2{font-size:28px;line-height:38px}}
+""")
+        nav = "<a href='/people'>人物</a><a href='/library'>关系图</a><a href='/'>记一句</a>"
         return (f"<!doctype html><html lang='zh'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 f"<title>{E(BRAND)}</title>{NO_CAPTURE_META}<link rel='icon' href='{mark_data_uri()}'>{FONT_LINK}{HEAD_EXTRA}"
-                f"<style>{css}{PRINT_GUARD_CSS}</style></head><body><main><div class='top'><a href='/'>← 回到记一句</a><a href='/library'>关系图</a></div>"
-                f"{body}</main></body></html>")
+                f"<style>{css}{PRINT_GUARD_CSS}</style></head><body><main><div class='top'><a class='brand' href='/'>{mark_svg(32)}{BRAND}</a>"
+                f"<nav class='nav'>{nav}</nav></div>{wave_band(10, 3, 960)}{body}</main></body></html>")
 
     def people_html(self) -> str:
         """人物列表：最近有记录的在前；点进去是档案，可直接“记一件与此人有关的事”。"""
@@ -664,9 +682,11 @@ class App:
         pf = build_profile(w, pid, self.lock.store)
         nopen = sum(1 for f in w.followups if f.kind == "watch" and f.target_ref == pid and f.status == "open")
         hint = f"<p class='mut'>有 {nopen} 条待核对的观察：下次记到这个人时留意。</p>" if nopen else ""
-        head = hint + f"<p><a class='btn p' style='display:inline-block;text-decoration:none;padding:10px 18px;background:var(--ai);color:var(--on-ai);border-radius:var(--radius-sm)' href='/say?who={E(tok)}'>记一件与此人有关的事</a></p>"
+        head = hint + f"<p><a class='cta' href='/say?who={E(tok)}'>记一件与此人有关的事</a></p>"
         import re as _re
-        return self._page("档案", head + _re.sub(r"<button>[^<]*</button>", "", render_profile(pf, rd), count=1))  # 页面里这个“继续聊”按钮没有动作：去掉，入口就是上面的链接
+        prof = _re.sub(r"<button>[^<]*</button>", "", render_profile(pf, rd), count=1)  # 这个“继续聊”按钮没有动作：去掉，入口是下面的链接
+        i = prof.index("</h2>") + 5
+        return self._page("档案", prof[:i] + head + prof[i:])
 
     def library_html(self) -> str:
         store = self.lock.store
